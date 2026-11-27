@@ -22,8 +22,21 @@ using WebKit (or the libs-webkitcef).
 - Text wraps to each pane, with synchronized scroll progress in both directions.
 - Basic Markdown support: headings, bullets, numbered lists, block quotes,
   code blocks, horizontal rules, links, inline code, bold, and italic text.
+- Click inline or reference-style Markdown links in the preview to open them
+  in the default application. Reference definitions are hidden from the preview.
+  Relative file links resolve from the document’s folder. Links in tables are
+  still rendered as static text because tables use image attachments.
 - Programmatic AppKit UI, with no nib or storyboard dependency.
 - Manual retain/release memory management.
+
+## Browser preference (Linux)
+
+Web links use the Linux desktop's default browser through `xdg-open` by default.
+Use **Preferences → Use Linux Default Browser** to switch this off and use
+GNUstep's registered handler instead. The setting is saved between launches.
+If `xdg-open` is unavailable or fails, StepDown falls back to GNUstep. Opening
+links does not block the editor while the browser runs. File and mail links
+continue to use the workspace's registered applications.
 
 ## Screenshots
 
@@ -91,5 +104,6 @@ With GNUstep development packages and `xvfb-run` installed, run:
 tests/run-layout-tests.sh
 ```
 
-This checks wrapping, window and divider resizing, scrolling from either pane,
+This checks link destinations, browser routing and fallback, the preference
+menu, wrapping, window and divider resizing, scrolling from either pane,
 preview refreshes, and short documents on an isolated display.

@@ -1,5 +1,6 @@
 #import "StepDownDocument.h"
 #import "MarkdownRenderer.h"
+#import "StepDownLinkOpener.h"
 #import <float.h>
 
 static NSString *StepDownInitialMarkdown(void)
@@ -64,6 +65,7 @@ static NSString *StepDownInitialMarkdown(void)
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [window setDelegate:nil];
     [editorView setDelegate:nil];
+    [previewView setDelegate:nil];
     [window release];
     [editorView release];
     [previewView release];
@@ -111,6 +113,7 @@ static NSString *StepDownInitialMarkdown(void)
     [editorView setBackgroundColor:[NSColor colorWithCalibratedWhite:0.12 alpha:1.0]];
     [editorView setInsertionPointColor:[NSColor whiteColor]];
 
+    [previewView setDelegate:self];
     [previewView setEditable:NO];
     [previewView setSelectable:YES];
     [previewView setRichText:YES];
@@ -253,6 +256,27 @@ static NSString *StepDownInitialMarkdown(void)
     }
     [typingAttrs setObject:[NSColor whiteColor] forKey:NSForegroundColorAttributeName];
     [editorView setTypingAttributes:typingAttrs];
+}
+
+- (void)openPreviewURL:(NSURL *)url
+{
+    [[StepDownLinkOpener sharedOpener] openURL:url];
+}
+
+- (BOOL)textView:(NSTextView *)textView clickedOnLink:(id)link
+        atIndex:(NSUInteger)charIndex
+{
+    NSURL *url;
+
+    if (textView != previewView) {
+        return NO;
+    }
+    url = [link isKindOfClass:[NSURL class]] ? link :
+        [NSURL URLWithString:[link description]];
+    if (url != nil) {
+        [self openPreviewURL:url];
+    }
+    return YES;
 }
 
 - (void)textDidChange:(NSNotification *)notification

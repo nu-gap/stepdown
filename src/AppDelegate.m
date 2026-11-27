@@ -1,5 +1,6 @@
 #import "AppDelegate.h"
 #import "StepDownDocument.h"
+#import "StepDownLinkOpener.h"
 
 @implementation AppDelegate
 
@@ -115,6 +116,25 @@
     appItem = [[[NSMenuItem alloc] initWithTitle:appName action:NULL keyEquivalent:@""] autorelease];
     [mainMenu addItem:appItem];
     appMenu = [[[NSMenu alloc] initWithTitle:appName] autorelease];
+#ifdef __linux__
+    {
+        NSMenu *preferences;
+        id preferencesItem;
+        id browserItem;
+
+        preferences = [[NSMenu alloc] initWithTitle:@"Preferences"];
+        preferencesItem = [appMenu addItemWithTitle:@"Preferences"
+            action:NULL keyEquivalent:@""];
+        [preferencesItem setSubmenu:preferences];
+        browserItem = [preferences addItemWithTitle:@"Use Linux Default Browser"
+            action:@selector(toggleLinuxBrowser:) keyEquivalent:@""];
+        [browserItem setTarget:self];
+        [browserItem setState:[StepDownLinkOpener prefersLinuxBrowser] ?
+            NSOnState : NSOffState];
+        RELEASE(preferences);
+        [appMenu addItem:[NSMenuItem separatorItem]];
+    }
+#endif
     quitTitle = [NSString stringWithFormat:@"Quit %@", appName];
     [appMenu addItemWithTitle:quitTitle action:@selector(terminate:) keyEquivalent:@"q"];
     [appItem setSubmenu:appMenu];
@@ -143,6 +163,16 @@
     [NSApp setMainMenu:mainMenu];
 }
 
+#ifdef __linux__
+- (void)toggleLinuxBrowser:(id)sender
+{
+    [StepDownLinkOpener setPrefersLinuxBrowser:
+        ![StepDownLinkOpener prefersLinuxBrowser]];
+    [sender setState:[StepDownLinkOpener prefersLinuxBrowser] ?
+        NSOnState : NSOffState];
+}
+
+#endif
 - (StepDownDocument *)activeDocument
 {
     NSUInteger i;
@@ -243,6 +273,13 @@
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item
 {
+#ifdef __linux__
+    if ([item action] == @selector(toggleLinuxBrowser:)) {
+        [item setState:[StepDownLinkOpener prefersLinuxBrowser] ?
+            NSOnState : NSOffState];
+        return YES;
+    }
+#endif
     if ([item action] == @selector(printDocument:)) {
         return [self activeDocument] != nil;
     }

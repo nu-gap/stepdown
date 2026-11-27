@@ -1,5 +1,9 @@
 #import "MarkdownRenderer.h"
 
+#ifndef AUTORELEASE
+#define AUTORELEASE(object) [(object) autorelease]
+#endif
+
 static NSFont *StepDownFont(NSString *family, CGFloat size, BOOL bold, BOOL italic)
 {
     NSFontManager *manager;
@@ -641,7 +645,84 @@ static void StepDownAppendImage(NSMutableAttributedString *target, NSString *sou
     [target appendAttributedString:piece];
 }
 
-static void StepDownAppendInline(NSMutableAttributedString *target, NSString *text, NSFont *baseFont, NSURL *baseURL, CGFloat maxImageWidth)
+static NSString *StepDownReferenceKey(NSString *label)
+{
+    NSArray *parts;
+    NSMutableArray *words;
+    NSString *part;
+    NSUInteger i;
+
+    parts = [label componentsSeparatedByCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    words = [NSMutableArray array];
+    for (i = 0; i < [parts count]; i++) {
+        part = [parts objectAtIndex:i];
+        if ([part length] > 0) {
+            [words addObject:part];
+        }
+    }
+    return [[words componentsJoinedByString:@" "] lowercaseString];
+}
+
+static BOOL StepDownReadReference(NSString *line, NSMutableDictionary *references)
+{
+    NSRange close;
+    NSString *key;
+    NSString *destination;
+    NSRange end;
+
+    if (![line hasPrefix:@"["]) {
+        return NO;
+    }
+    close = [line rangeOfString:@"]:"];
+    if (close.location == NSNotFound) {
+        return NO;
+    }
+    key = StepDownReferenceKey([line substringWithRange:
+        NSMakeRange(1, close.location - 1)]);
+    destination = [[line substringFromIndex:NSMaxRange(close)]
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([destination hasPrefix:@"<"]) {
+        end = [destination rangeOfString:@">"];
+        if (end.location == NSNotFound) {
+            return NO;
+        }
+        destination = [destination substringWithRange:
+            NSMakeRange(1, end.location - 1)];
+    } else {
+        end = [destination rangeOfCharacterFromSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (end.location != NSNotFound) {
+            destination = [destination substringToIndex:end.location];
+        }
+    }
+    if ([key length] == 0 || [destination length] == 0 ||
+        [NSURL URLWithString:destination] == nil) {
+        return NO;
+    }
+    /* Markdown uses the first definition when an identifier is repeated. */
+    if ([references objectForKey:key] == nil) {
+        [references setObject:destination forKey:key];
+    }
+    return YES;
+}
+
+static void StepDownStyleLink(NSMutableAttributedString *text, NSURL *url)
+{
+    NSRange range;
+
+    range = NSMakeRange(0, [text length]);
+    [text addAttribute:NSLinkAttributeName value:[url absoluteURL] range:range];
+    [text addAttribute:NSForegroundColorAttributeName
+        value:[NSColor blueColor] range:range];
+    [text addAttribute:NSUnderlineStyleAttributeName
+        value:[NSNumber numberWithInt:NSUnderlineStyleSingle] range:range];
+}
+
+static void StepDownAppendInline(NSMutableAttributedString *target,
+    NSString *text, NSFont *baseFont, NSURL *baseURL, CGFloat maxImageWidth,
+    NSDictionary *references)
 {
     NSUInteger i;
     NSUInteger length;
@@ -667,7 +748,7 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
         codeFont = baseFont;
     }
 
-    plain = StepDownStripLinkMarkup(text);
+    plain = text;
     length = [plain length];
     i = 0;
     while (i < length) {
@@ -688,11 +769,108 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
             }
         }
 
+        if ([plain characterAtIndex:i] == '[') {
+            NSRange labelEnd;
+            NSRange referenceEnd;
+            NSString *label;
+            NSString *key;
+            NSUInteger end;
+            NSURL *url;
+
+            labelEnd = [plain rangeOfString:@"]" options:0
+                range:NSMakeRange(i + 1, length - i - 1)];
+            if (labelEnd.location != NSNotFound) {
+                label = [plain substringWithRange:
+                    NSMakeRange(i + 1, labelEnd.location - i - 1)];
+                key = label;
+                end = NSMaxRange(labelEnd);
+                if (end < length && [plain characterAtIndex:end] == '[') {
+                    referenceEnd = [plain rangeOfString:@"]" options:0
+                        range:NSMakeRange(end + 1, length - end - 1)];
+                    if (referenceEnd.location != NSNotFound) {
+                        if (referenceEnd.location > end + 1) {
+                            key = [plain substringWithRange:NSMakeRange(end + 1,
+                                referenceEnd.location - end - 1)];
+                        }
+                        end = NSMaxRange(referenceEnd);
+                    } else {
+                        key = nil;
+                    }
+                } else if (end < length &&
+                           [plain characterAtIndex:end] == '(') {
+                    key = nil;
+                }
+                source = key != nil ? [references objectForKey:
+                    StepDownReferenceKey(key)] : nil;
+                url = source != nil ? [NSURL URLWithString:source
+                    relativeToURL:baseURL] : nil;
+                if (url != nil && [[url absoluteURL] scheme] != nil) {
+                    piece = AUTORELEASE(
+                        [[NSMutableAttributedString alloc] init]);
+                    StepDownAppendInline(piece, label, baseFont, baseURL,
+                        maxImageWidth, references);
+                    StepDownStyleLink(piece, url);
+                    [target appendAttributedString:piece];
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        if ([plain characterAtIndex:i] == '[') {
+            NSRange labelEnd;
+            NSUInteger end;
+            NSUInteger depth;
+            NSURL *url;
+
+            labelEnd = [plain rangeOfString:@"]" options:0
+                range:NSMakeRange(i + 1, length - i - 1)];
+            if (labelEnd.location != NSNotFound &&
+                NSMaxRange(labelEnd) < length &&
+                [plain characterAtIndex:NSMaxRange(labelEnd)] == '(') {
+                labelEnd.length = 2;
+                end = NSMaxRange(labelEnd);
+                depth = 1;
+                while (end < length && depth > 0) {
+                    if ([plain characterAtIndex:end] == '(') {
+                        depth++;
+                    } else if ([plain characterAtIndex:end] == ')') {
+                        depth--;
+                    }
+                    if (depth > 0) {
+                        end++;
+                    }
+                }
+                if (depth == 0) {
+                    source = [plain substringWithRange:NSMakeRange(
+                        NSMaxRange(labelEnd), end - NSMaxRange(labelEnd))];
+                    source = [source stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                    url = [source length] > 0 ?
+                        [NSURL URLWithString:source relativeToURL:baseURL] : nil;
+                    if (url != nil && [[url absoluteURL] scheme] != nil) {
+                        chunk = [plain substringWithRange:NSMakeRange(i + 1,
+                            labelEnd.location - i - 1)];
+                        piece = AUTORELEASE(
+                            [[NSMutableAttributedString alloc] init]);
+                        StepDownAppendInline(piece, chunk, baseFont, baseURL,
+                            maxImageWidth, references);
+                        StepDownStyleLink(piece, url);
+                        [target appendAttributedString:piece];
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
         if (i + 1 < length && [plain characterAtIndex:i] == '*' && [plain characterAtIndex:i + 1] == '*') {
             close = [plain rangeOfString:@"**" options:0 range:NSMakeRange(i + 2, length - i - 2)];
             if (close.location != NSNotFound) {
                 chunk = [plain substringWithRange:NSMakeRange(i + 2, close.location - i - 2)];
-                piece = [[[NSMutableAttributedString alloc] initWithString:chunk attributes:StepDownAttrs(boldFont, bodyColor)] autorelease];
+                piece = AUTORELEASE([[NSMutableAttributedString alloc] init]);
+                StepDownAppendInline(piece, chunk, boldFont, baseURL,
+                    maxImageWidth, references);
                 [target appendAttributedString:piece];
                 i = close.location + 2;
                 continue;
@@ -703,7 +881,9 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
             close = [plain rangeOfString:@"*" options:0 range:NSMakeRange(i + 1, length - i - 1)];
             if (close.location != NSNotFound) {
                 chunk = [plain substringWithRange:NSMakeRange(i + 1, close.location - i - 1)];
-                piece = [[[NSMutableAttributedString alloc] initWithString:chunk attributes:StepDownAttrs(italicFont, bodyColor)] autorelease];
+                piece = AUTORELEASE([[NSMutableAttributedString alloc] init]);
+                StepDownAppendInline(piece, chunk, italicFont, baseURL,
+                    maxImageWidth, references);
                 [target appendAttributedString:piece];
                 i = close.location + 1;
                 continue;
@@ -732,6 +912,8 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
 + (NSAttributedString *)attributedStringFromMarkdown:(NSString *)markdown baseURL:(NSURL *)baseURL maxImageWidth:(CGFloat)maxImageWidth
 {
     NSMutableAttributedString *out;
+    NSMutableDictionary *references;
+    NSMutableIndexSet *definitionLines;
     NSArray *lines;
     NSUInteger i;
     NSUInteger count;
@@ -767,6 +949,17 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
     mutedColor = StepDownPreviewMutedTextColor();
     inCode = NO;
     count = [lines count];
+    references = [NSMutableDictionary dictionary];
+    definitionLines = [NSMutableIndexSet indexSet];
+    for (i = 0; i < count; i++) {
+        trimmed = StepDownTrimLeft([lines objectAtIndex:i]);
+        if (StepDownHasPrefix(trimmed, @"```")) {
+            inCode = !inCode;
+        } else if (!inCode && StepDownReadReference(trimmed, references)) {
+            [definitionLines addIndex:i];
+        }
+    }
+    inCode = NO;
 
     for (i = 0; i < count; i++) {
         NSUInteger separatorIndex;
@@ -778,6 +971,9 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
         NSMutableArray *normalizedRows;
         NSUInteger columnCount;
 
+        if ([definitionLines containsIndex:i]) {
+            continue;
+        }
         line = [lines objectAtIndex:i];
         trimmed = StepDownTrimLeft(line);
 
@@ -892,7 +1088,8 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
             [trimmed characterAtIndex:headingLevel] == ' ') {
             content = [trimmed substringFromIndex:headingLevel + 1];
             headingFont = StepDownFont(@"Helvetica", 25.0 - (CGFloat)(headingLevel * 2), YES, NO);
-            StepDownAppendInline(out, content, headingFont, baseURL, maxImageWidth);
+            StepDownAppendInline(out, content, headingFont, baseURL,
+                maxImageWidth, references);
             piece = [[[NSMutableAttributedString alloc] initWithString:@"\n"
                 attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
             [out appendAttributedString:piece];
@@ -905,7 +1102,8 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
             piece = [[[NSMutableAttributedString alloc] initWithString:prefix
                 attributes:StepDownAttrs(codeFont, mutedColor)] autorelease];
             [out appendAttributedString:piece];
-            StepDownAppendInline(out, content, bodyFont, baseURL, maxImageWidth);
+            StepDownAppendInline(out, content, bodyFont, baseURL,
+                maxImageWidth, references);
             piece = [[[NSMutableAttributedString alloc] initWithString:@"\n"
                 attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
             [out appendAttributedString:piece];
@@ -919,7 +1117,8 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
             piece = [[[NSMutableAttributedString alloc] initWithString:@"  - "
                 attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
             [out appendAttributedString:piece];
-            StepDownAppendInline(out, content, bodyFont, baseURL, maxImageWidth);
+            StepDownAppendInline(out, content, bodyFont, baseURL,
+                maxImageWidth, references);
             piece = [[[NSMutableAttributedString alloc] initWithString:@"\n"
                 attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
             [out appendAttributedString:piece];
@@ -932,14 +1131,16 @@ static void StepDownAppendInline(NSMutableAttributedString *target, NSString *te
                 [NSString stringWithFormat:@"  %@ ", [trimmed substringToIndex:markerLength]]
                 attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
             [out appendAttributedString:piece];
-            StepDownAppendInline(out, content, bodyFont, baseURL, maxImageWidth);
+            StepDownAppendInline(out, content, bodyFont, baseURL,
+                maxImageWidth, references);
             piece = [[[NSMutableAttributedString alloc] initWithString:@"\n"
                 attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
             [out appendAttributedString:piece];
             continue;
         }
 
-        StepDownAppendInline(out, trimmed, bodyFont, baseURL, maxImageWidth);
+        StepDownAppendInline(out, trimmed, bodyFont, baseURL,
+            maxImageWidth, references);
         piece = [[[NSMutableAttributedString alloc] initWithString:@"\n"
             attributes:StepDownAttrs(bodyFont, bodyColor)] autorelease];
         [out appendAttributedString:piece];
