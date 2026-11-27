@@ -1,5 +1,6 @@
 #import "StepDownDocument.h"
 #import "MarkdownRenderer.h"
+#import "StepDownImageLoader.h"
 #import "StepDownLinkOpener.h"
 #import <float.h>
 
@@ -21,6 +22,9 @@ static NSString *StepDownInitialMarkdown(void)
         currentPath = nil;
         dirty = NO;
         [self buildWindow];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(imageDidLoad:)
+            name:StepDownImageDidLoadNotification object:nil];
         [[editorView textStorage] setAttributedString:
             [[[NSAttributedString alloc] initWithString:StepDownInitialMarkdown()] autorelease]];
         [self applyEditorThemeToCurrentText];
@@ -52,6 +56,9 @@ static NSString *StepDownInitialMarkdown(void)
     currentPath = [path copy];
     dirty = NO;
     [self buildWindow];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(imageDidLoad:)
+        name:StepDownImageDidLoadNotification object:nil];
     [[editorView textStorage] setAttributedString:
         [[[NSAttributedString alloc] initWithString:contents] autorelease]];
     [self applyEditorThemeToCurrentText];
@@ -442,6 +449,11 @@ static NSString *StepDownInitialMarkdown(void)
     alert = [[[NSAlert alloc] init] autorelease];
     [alert setMessageText:message];
     [alert runModal];
+}
+
+- (void)imageDidLoad:(NSNotification *)notification
+{
+    [self updatePreview];
 }
 
 - (void)updatePreview

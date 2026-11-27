@@ -8,10 +8,12 @@ else
 include $(GNUSTEP_MAKEFILES)/common.make
 
 APP_NAME = StepDown
-StepDown_OBJC_FILES = src/main.m src/AppDelegate.m src/StepDownDocument.m src/MarkdownRenderer.m src/StepDownLinkOpener.m
+StepDown_OBJC_FILES = src/main.m src/AppDelegate.m src/StepDownDocument.m src/MarkdownRenderer.m src/StepDownLinkOpener.m src/StepDownImageLoader.m
 StepDown_RESOURCE_FILES = resources/Info-gnustep.plist resources/StepDown.png resources/StepDown.svg resources/StepDown.tiff resources/MarkdownDocument.png resources/MarkdownDocument.svg resources/MarkdownDocument.tiff
 StepDown_APPLICATION_ICON = StepDown.tiff
 ADDITIONAL_OBJCFLAGS = -std=gnu99 -Wall -Wextra
+
+StepDown_GUI_LIBS += -lcurl
 
 include $(GNUSTEP_MAKEFILES)/application.make
 endif

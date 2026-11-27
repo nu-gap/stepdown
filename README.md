@@ -26,6 +26,9 @@ using WebKit (or the libs-webkitcef).
   in the default application. Reference definitions are hidden from the preview.
   Relative file links resolve from the document’s folder. Links in tables are
   still rendered as static text because tables use image attachments.
+- Inline and reference-style Markdown images, plus HTML `<img>` tags.
+  Local images resolve relative to the document. Remote HTTP/HTTPS images load
+  in the background and refresh the preview when ready.
 - Programmatic AppKit UI, with no nib or storyboard dependency.
 - Manual retain/release memory management.
 
@@ -52,7 +55,8 @@ This app was created partly with Generative AI.
 
 ## Build On GNUstep/Linux
 
-Install GNUstep development packages, then run:
+Install GNUstep development packages and libcurl development headers
+(for example, `libcurl4-openssl-dev` on Debian/Ubuntu), then run:
 
 ```sh
 make
@@ -107,3 +111,28 @@ tests/run-layout-tests.sh
 This checks link destinations, browser routing and fallback, the preference
 menu, wrapping, window and divider resizing, scrolling from either pane,
 preview refreshes, and short documents on an isolated display.
+
+## Image loading
+
+Both platforms use libcurl for remote images, with certificate verification,
+HTTP redirects (up to 10), a 10-second connection timeout, and a 30-second
+transfer timeout. Downloads are limited to four concurrent requests and 32 MiB
+per image. macOS links the system libcurl; Linux needs its development package.
+Image decoding and text attachment updates run on the main thread.
+
+While loading, or after a failure, the preview shows the image's alt text.
+Failures are logged to the console. Successful images are cached for the app
+session; failed requests may retry on a subsequent preview refresh after
+30 seconds. Printing uses images already loaded: wait for the preview images
+to appear before printing. Supported image formats depend on the platform's
+`NSImage` decoders; PNG and JPEG are recommended for portable documents.
+
+Run the image regression checks with GNUstep, Python 3, and `xvfb-run`:
+
+```sh
+tests/run-image-tests.sh
+```
+
+These use a local HTTP server to check redirects, background loading, cache
+reuse, automatic preview refresh, HTTP failures, invalid image data, local
+images, Markdown image syntax, and attachment dimensions.

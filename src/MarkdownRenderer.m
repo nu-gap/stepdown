@@ -1,4 +1,5 @@
 #import "MarkdownRenderer.h"
+#import "StepDownImageLoader.h"
 
 #ifndef AUTORELEASE
 #define AUTORELEASE(object) [(object) autorelease]
@@ -417,60 +418,25 @@ static void StepDownAppendTable(NSMutableAttributedString *target, NSArray *rows
     [target appendAttributedString:piece];
 }
 
-static NSMutableDictionary *StepDownImageCache(void)
-{
-    static NSMutableDictionary *cache = nil;
-
-    if (cache == nil) {
-        cache = [[NSMutableDictionary alloc] init];
-    }
-    return cache;
-}
-
 static NSImage *StepDownImageFromSource(NSString *source, NSURL *baseURL)
 {
     NSURL *url;
-    NSString *cacheKey;
-    NSMutableDictionary *cache;
-    NSString *trimmedSource;
-    NSImage *image;
+    NSString *trimmed;
 
-    trimmedSource = [source stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([trimmedSource length] == 0) {
+    trimmed = [source stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed length] == 0) {
         return nil;
     }
-
-    if ([trimmedSource hasPrefix:@"http://"] || [trimmedSource hasPrefix:@"https://"] || [trimmedSource hasPrefix:@"file://"]) {
-        url = [NSURL URLWithString:trimmedSource];
-    } else if (baseURL != nil) {
-        url = [NSURL URLWithString:trimmedSource relativeToURL:baseURL];
+    if ([trimmed isAbsolutePath]) {
+        url = [NSURL fileURLWithPath:trimmed];
     } else {
-        url = [NSURL fileURLWithPath:trimmedSource];
-    }
-
-    if (url == nil) {
-        return nil;
-    }
-
-    cacheKey = [url absoluteString];
-    cache = StepDownImageCache();
-    image = [cache objectForKey:cacheKey];
-    if (image != nil) {
-        return image;
-    }
-
-    {
-        NSData *data;
-
-        data = [NSData dataWithContentsOfURL:url];
-        if (data != nil) {
-            image = [[[NSImage alloc] initWithData:data] autorelease];
+        url = [NSURL URLWithString:trimmed relativeToURL:baseURL];
+        if ([url scheme] == nil && baseURL == nil) {
+            url = [NSURL fileURLWithPath:trimmed];
         }
     }
-    if (image != nil) {
-        [cache setObject:image forKey:cacheKey];
-    }
-    return image;
+    return [StepDownImageLoader imageForURL:url];
 }
 
 static BOOL StepDownExtractHTMLImageTag(NSString *text, NSUInteger startIndex, NSUInteger *endIndex, NSString **sourceOut, NSString **altOut)
@@ -720,6 +686,79 @@ static void StepDownStyleLink(NSMutableAttributedString *text, NSURL *url)
         value:[NSNumber numberWithInt:NSUnderlineStyleSingle] range:range];
 }
 
+static BOOL StepDownExtractMarkdownImage(NSString *text, NSUInteger start,
+    NSDictionary *references, NSUInteger *endOut, NSString **sourceOut,
+    NSString **altOut)
+{
+    NSUInteger end;
+    NSUInteger begin;
+    NSUInteger depth;
+    NSRange close;
+    NSString *alt;
+    NSString *source = nil;
+    unichar ch;
+
+    if (start + 2 > [text length] ||
+        ![[text substringWithRange:NSMakeRange(start, 2)] isEqual:@"!["]) {
+        return NO;
+    }
+    close = [text rangeOfString:@"]" options:0
+        range:NSMakeRange(start + 2, [text length] - start - 2)];
+    if (close.location == NSNotFound) {
+        return NO;
+    }
+    alt = [text substringWithRange:
+        NSMakeRange(start + 2, close.location - start - 2)];
+    end = NSMaxRange(close);
+    if (end < [text length] && [text characterAtIndex:end] == '(') {
+        begin = ++end;
+        depth = 1;
+        while (end < [text length] && depth > 0) {
+            ch = [text characterAtIndex:end];
+            if (ch == '(') depth++;
+            if (ch == ')') depth--;
+            if (depth > 0) end++;
+        }
+        if (depth != 0) return NO;
+        source = [[text substringWithRange:NSMakeRange(begin, end - begin)]
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        /* Accept angle-bracket destinations and optional image titles. */
+        if ([source hasPrefix:@"<"]) {
+            close = [source rangeOfString:@">"];
+            if (close.location == NSNotFound) return NO;
+            source = [source substringWithRange:
+                NSMakeRange(1, close.location - 1)];
+        } else {
+            close = [source rangeOfCharacterFromSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (close.location != NSNotFound) {
+                source = [source substringToIndex:close.location];
+            }
+        }
+        end++;
+    } else {
+        NSString *key = alt;
+        if (end < [text length] && [text characterAtIndex:end] == '[') {
+            begin = end + 1;
+            close = [text rangeOfString:@"]" options:0
+                range:NSMakeRange(begin, [text length] - begin)];
+            if (close.location == NSNotFound) return NO;
+            if (close.location > begin) {
+                key = [text substringWithRange:
+                    NSMakeRange(begin, close.location - begin)];
+            }
+            end = NSMaxRange(close);
+        }
+        source = [references objectForKey:StepDownReferenceKey(key)];
+    }
+    if ([source length] == 0) return NO;
+    *sourceOut = source;
+    *altOut = alt;
+    *endOut = end;
+    return YES;
+}
+
 static void StepDownAppendInline(NSMutableAttributedString *target,
     NSString *text, NSFont *baseFont, NSURL *baseURL, CGFloat maxImageWidth,
     NSDictionary *references)
@@ -752,6 +791,15 @@ static void StepDownAppendInline(NSMutableAttributedString *target,
     length = [plain length];
     i = 0;
     while (i < length) {
+        if ([plain characterAtIndex:i] == '!' &&
+            StepDownExtractMarkdownImage(plain, i, references, &imageEnd,
+                &source, &altText)) {
+            StepDownAppendImage(target, source, altText, baseURL, baseFont,
+                maxImageWidth);
+            i = imageEnd;
+            continue;
+        }
+
         if ([plain characterAtIndex:i] == '<' && StepDownExtractHTMLImageTag(plain, i, &imageEnd, &source, &altText)) {
             StepDownAppendImage(target, source, altText, baseURL, baseFont, maxImageWidth);
             i = imageEnd;
